@@ -33,7 +33,7 @@
 set -e
 
 # vauban のバージョン。生成ファイルのマーカー行に埋め込み、どの repo が古いままか分かるようにする。
-VAUBAN_VERSION="1.9.0"
+VAUBAN_VERSION="1.9.1"
 VAUBAN_DIR="$(cd "$(dirname "$0")" && pwd)"
 MARKER="vauban managed"
 
@@ -170,7 +170,9 @@ INSTALLED=0
 is_managed "$PCFG" && INSTALLED=1
 
 if [ -z "$SEMGREP" ]; then
-  if [ "$INSTALLED" = 1 ] && [ ! -f "$SEMG" ]; then SEMGREP=off; else SEMGREP=on; fi
+  # 再実行では「vauban が生成した semgrep.yml があるか」で決める。管理外の semgrep.yml
+  # （vauban 自身の再利用ワークフロー本体など）は Semgrep ありの印ではないので、触らない。
+  if [ "$INSTALLED" = 1 ] && ! is_managed "$SEMG"; then SEMGREP=off; else SEMGREP=on; fi
 fi
 
 if [ -z "$ECOSYSTEM" ]; then

@@ -58,6 +58,7 @@ bash ~/vauban/setup.sh ~/my-docs none --no-semgrep # ドキュメント中心な
 
 ## 変更履歴
 
+- **v1.9.1** — 再実行で、管理外の semgrep.yml（vauban 自身の再利用ワークフローなど）を上書きしないようにする
 - **v1.9.0** — pre-push に持ち出し防止（leak guard）を足す。止める語は手元の設定から読み、リポに置かない
 - **v1.8.1** — Semgrep に `actions: read` を足し、private リポで出ていた権限の警告を消す
 - **v1.8.0** — 層をリポごとに選べるように。Gemini レビューはリポに置かず手元だけ（既定オフ）、Semgrep は再利用ワークフロー化、CI 配布を廃止して手元の `sync.sh` に

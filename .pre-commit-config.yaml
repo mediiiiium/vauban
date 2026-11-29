@@ -1,4 +1,4 @@
-# vauban managed (v1.9.0) — このファイルは vauban の setup.sh が生成します。再実行で上書きされます。
+# vauban managed (v1.9.1) — このファイルは vauban の setup.sh が生成します。再実行で上書きされます。
 # https://github.com/mediiiiium/vauban
 repos:
   - repo: https://github.com/Yelp/detect-secrets
