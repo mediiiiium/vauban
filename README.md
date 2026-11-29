@@ -26,6 +26,7 @@ bash ~/vauban/setup.sh ~/my-docs none --no-semgrep # ドキュメント中心な
 ```
 
 - **Gemini レビュー（pre-push）は既定で無効。** 差分を Google の無料枠に送ってよいリポだけ `--gemini` を付けて実行し、`GEMINI_API_KEY` を環境変数に設定する。この設定はリポにコミットされず、その PC だけに効く。
+- **持ち出し防止（pre-push）も既定で無効。** public リポで `--leak-guard` を付けて実行すると、`~/.config/vauban/leak-patterns` に書いた語（本名・ホームのパスなど）が push する中身・履歴・コミットメッセージにあれば push を止める。語の一覧はリポに置かない。
 - **Qodo Merge（PR レビュー）は vauban の管理外。** 使うなら GitHub Marketplace から連携する。
 - **更新:** vauban を `git pull` してから `bash ~/vauban/sync.sh` を実行すると、手元の導入先を探して最新に揃える（`--commit` / `--push` で反映）。
 - **外す:** `bash ~/vauban/setup.sh ~/my-web-app --remove`
@@ -57,6 +58,7 @@ bash ~/vauban/setup.sh ~/my-docs none --no-semgrep # ドキュメント中心な
 
 ## 変更履歴
 
+- **v1.9.0** — pre-push に持ち出し防止（leak guard）を足す。止める語は手元の設定から読み、リポに置かない
 - **v1.8.1** — Semgrep に `actions: read` を足し、private リポで出ていた権限の警告を消す
 - **v1.8.0** — 層をリポごとに選べるように。Gemini レビューはリポに置かず手元だけ（既定オフ）、Semgrep は再利用ワークフロー化、CI 配布を廃止して手元の `sync.sh` に
 - **v1.7.0** — フックを動かす Python を 3.10 以上に固定（macOS 標準 3.9 によるサポート終了警告を解消）

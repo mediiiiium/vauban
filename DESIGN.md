@@ -16,6 +16,7 @@ Claude Pro の範囲内で複数の AI とセキュリティツールを組み�
 | :--- | :--- | :--- | :--- |
 | 実装支援 | Claude Code | ローカル開発中 | Claude Pro |
 | pre-commit | detect-secrets | コミット前（ローカル） | 無料 |
+| pre-push | 持ち出し防止（leak guard） | プッシュ前（ローカル・**リポごとのオプトイン**。見つけたら止める） | 無料 |
 | pre-push | Gemini 3.1 Flash Lite | プッシュ前（ローカル・**リポごとのオプトイン**） | 無料 |
 | CI | Semgrep / Dependabot | GitHub Actions | 無料 |
 | PR レビュー | Qodo Merge | プルリクエスト時 | 無料（個人プラン・制限あり） |
@@ -25,6 +26,7 @@ Claude Pro の範囲内で複数の AI とセキュリティツールを組み�
 | 区分 | 層 | 置き場所 | 理由 |
 | :--- | :--- | :--- | :--- |
 | リポにコミット | detect-secrets / Semgrep / Dependabot | 各リポの設定ファイル | 誰がそのリポを使っても役に立つ。外部からの PR も検査できる |
+| 手元だけ | 持ち出し防止 | `.git/hooks/pre-push`（コミットされない）＋ vauban 本体のスクリプト＋手元の語ファイル | 止める語（本名・ホームのパスなど）の一覧そのものが、公開してはいけない情報だから |
 | 手元だけ | Gemini レビュー | `.git/hooks/pre-push`（コミットされない）＋ vauban 本体のスクリプト | 自分の API キーと判断で動くもの。public リポをフォークした人の差分が、本人の知らないうちに Google へ送られるのを防ぐ |
 | vauban の管理外 | Qodo Merge | GitHub App の設定 | 対象リポの選択は GitHub 側で行う。setup.sh は案内を出すだけ |
 
@@ -77,7 +79,32 @@ setup.sh は baseline 新規生成時にこの棚卸しを促すメッセージ�
 
 ---
 
-### Layer 2 — pre-push: Gemini によるコードベース整合性チェック
+### Layer 2a — pre-push: 持ち出し防止（leak guard、v1.9.0〜）
+
+**ツール:** `git grep` と `git log`（外部送信なし・ローカル完結）
+
+public リポに、外に出してはいけない語（本名・ホームディレクトリの絶対パス・private リポのローカルパスなど）が混ざったまま push されるのを止める。detect-secrets は「鍵の形をした文字列」を探すが、こちらは**本人が指定した語**を探す。鍵ではないが公開したくない情報は、detect-secrets では止まらない。
+
+実体は [`scripts/leak_guard.sh`](scripts/leak_guard.sh)。
+
+**置き方:**
+
+- 止める語は**リポに置かない。** `~/.config/vauban/leak-patterns`（`VAUBAN_LEAK_PATTERNS` で変更可）に、1行1つの拡張正規表現で書く。語の一覧そのものが公開してはいけない情報なので、vauban にも導入先にもコミットしない。
+- **既定は無効（オプトイン）。** リポごとに `setup.sh <repo> --leak-guard`（＝ `git config vauban.leakguard true`）で有効にする。private リポでは本名やローカルパスが正当に出てくるので、public リポだけに入れる。
+- Gemini と同じ `.git/hooks/pre-push` に、Gemini より先に並ぶ。
+
+**振る舞い（push する ref ごと）:**
+
+1. push する先端のツリー全体を `git grep` する（差分ではない。前のコミットで混ざった語も止める）。ファイル名も見る。
+2. 今回 push するコミットで**足された行**を見る。途中のコミットで足して後で消した語は、先端のツリーには無いが履歴ごと公開されるため。
+3. 今回 push するコミットの作者・コミッター・メッセージを見る。
+4. 「今回 push するコミット」は、向こうの先端からの差分。向こうの先端が手元に無いとき（新規ブランチ・force push）は、**どのリモートにもまだ無いコミット**全部。既に公開済みの履歴は、ここで止めても取り消せないので見ない。
+
+**迷ったら止める（fail closed）。** 有効なのに語ファイルが無い・空、`git grep` や `git log` が失敗した、vauban 本体が見つからない、のいずれも push を止める。守っているつもりで素通しになるのが一番危ない。一度だけ通すなら `git push --no-verify`。
+
+**限界:** 語として書けるものしか止まらない。言い換え・画像の中の文字・語ファイルに書き忘れた語は通る。既に公開済みの履歴は直さない（必要なら履歴の書き換えを別途行う）。
+
+### Layer 2b — pre-push: Gemini によるコードベース整合性チェック
 
 **ツール:** Gemini Flash Lite（既定 `gemini-3.1-flash-lite`・Google AI Studio 無料枠）
 
@@ -222,11 +249,12 @@ GitHub Marketplace から Qodo Merge を GitHub App として連携すると、P
 vauban の `setup.sh` を対象リポジトリに対して実行する。
 
 ```bash
-# Usage: bash setup.sh <target-repo-path> [ecosystem] [--gemini|--no-gemini] [--semgrep|--no-semgrep] [--remove]
+# Usage: bash setup.sh <target-repo-path> [ecosystem] [--gemini|--no-gemini] [--leak-guard|--no-leak-guard] [--semgrep|--no-semgrep] [--remove]
 
 bash ~/vauban/setup.sh ~/my-web-app  npm               # detect-secrets + Semgrep + Dependabot(npm)
 bash ~/vauban/setup.sh ~/my-api      pip --gemini      # 上に加えて、この PC で Gemini レビューを有効化
 bash ~/vauban/setup.sh ~/my-docs     none --no-semgrep # detect-secrets だけ
+bash ~/vauban/setup.sh ~/my-oss      --leak-guard      # public リポで、この PC の持ち出し防止を有効化
 bash ~/vauban/setup.sh ~/my-web-app                    # 再実行（今の層のまま最新に更新）
 bash ~/vauban/setup.sh ~/my-web-app  --remove          # vauban を外す
 ```
@@ -235,7 +263,7 @@ bash ~/vauban/setup.sh ~/my-web-app  --remove          # vauban を外す
 
 | リポの種類 | 層 |
 | :--- | :--- |
-| public（他人がフォーク・DL する） | detect-secrets + Semgrep + Dependabot。Gemini は手元で有効にしてよい（コードは公開済み） |
+| public（他人がフォーク・DL する） | detect-secrets + Semgrep + Dependabot ＋ **持ち出し防止（`--leak-guard`）**。Gemini は手元で有効にしてよい（コードは公開済み） |
 | private でコードあり | detect-secrets + Semgrep + Dependabot。Gemini は送ってよいリポだけ `--gemini` |
 | ドキュメント中心 | detect-secrets だけ（`none --no-semgrep`） |
 
@@ -247,6 +275,7 @@ bash ~/vauban/setup.sh ~/my-web-app  --remove          # vauban を外す
 | `.github/workflows/semgrep.yml` | Semgrep あり |
 | `.github/dependabot.yml` | Dependabot あり（ecosystem もここから読む） |
 | `git config vauban.gemini`（コミットされない） | この PC でこのリポの Gemini レビューが有効 |
+| `git config vauban.leakguard`（コミットされない） | この PC でこのリポの持ち出し防止が有効 |
 
 再実行時に引数を省くと、今あるファイルから層を読み取って引き継ぐ。層を外すと、vauban が生成したファイルを削除する。
 
@@ -343,6 +372,7 @@ Zion check（人間の最終確認・最後の砦）→ マージ
 | :--- | :--- | :--- | :--- | :--- |
 | 実装支援 | Claude Code | 会話・ファイル内容 | Anthropic | Claude Pro |
 | pre-commit / detect-secrets | （なし） | — | **ローカル完結** | 外部送信なし |
+| pre-push / 持ち出し防止 | （なし） | — | **ローカル完結** | 外部送信なし |
 | pre-push / Gemini | Google AI Studio (Gemini API) | **git の差分**（diff） | Google | ⚠️ **無料枠は入力（コード差分）が Google の学習・人間レビューに利用されうる**（有料の Vertex AI とは規約が異なる）。lock/生成物は除外済みだが、実コードは送られる |
 | CI / Semgrep | Semgrep（公開ルール取得） | コードは原則ローカルでスキャン。`--config=auto` は**ルールセットを取得**する | semgrep.dev | ログイン無しなら所見のアップロードはしない。SARIF は GitHub 内に留まる |
 | CI / Dependabot | GitHub | 依存関係のメタデータ | GitHub | リポジトリと同じ管理下 |
@@ -387,6 +417,11 @@ vauban 自体が public リポジトリであることに起因する固有の�
 ## 変更履歴
 
 バージョンは `setup.sh --version` / `python3 scripts/gemini_review.py --version` で確認できる。
+
+### v1.9.0（2026-11-29）— pre-push に持ち出し防止（leak guard）を足す
+- public リポに本名やローカルパスが混ざったまま push されるのを止める層。detect-secrets は鍵の形しか見ないので、鍵ではない個人情報はすり抜けていた。止める語は手元の `~/.config/vauban/leak-patterns` に置き、リポにはコミットしない。
+- 先端のツリーだけを見る実装だと、途中のコミットで足して消した語が履歴ごと素通りする。今回 push するコミットで足された行も見る。新規ブランチでは「どのリモートにもまだ無いコミット」を範囲にし、公開済みの古い履歴で毎回止まらないようにした。
+- フックの中は日本語ロケールとは限らないため、`$VAR（` のように変数の直後に全角文字を置くと、bash が変数名の一部として読んで文字化けする。`${VAR}` で括った。
 
 ### v1.8.1（2026-11-17）— Semgrep に `actions: read` を足す
 - private リポで SARIF を上げる手順（`upload-sarif`）が実行情報を読めず、`Resource not accessible by integration` の警告を出していた。検査とブロックには影響しないが、毎回出るので呼び出し側と再利用ワークフローの両方に `actions: read` を足した。

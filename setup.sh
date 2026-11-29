@@ -10,6 +10,10 @@
 #   --gemini / --no-gemini     この PC でこのリポの Gemini レビューを有効 / 無効にする。
 #                              既定は無効。設定は git config vauban.gemini に保存され、
 #                              コミットされない（他の人や他の PC には影響しない）。
+#   --leak-guard / --no-leak-guard
+#                              この PC でこのリポの push 前の持ち出し防止を有効 / 無効にする。
+#                              既定は無効。止める語は ~/.config/vauban/leak-patterns から読み、
+#                              リポには置かない。設定は git config vauban.leakguard に保存される。
 #   --semgrep / --no-semgrep   Semgrep CI を入れる / 外す。
 #                              省略時は、再実行なら今の設定を引き継ぎ、新規なら入れる。
 #   --remove                   このリポから vauban を外す。
@@ -29,7 +33,7 @@
 set -e
 
 # vauban のバージョン。生成ファイルのマーカー行に埋め込み、どの repo が古いままか分かるようにする。
-VAUBAN_VERSION="1.8.1"
+VAUBAN_VERSION="1.9.0"
 VAUBAN_DIR="$(cd "$(dirname "$0")" && pwd)"
 MARKER="vauban managed"
 
@@ -41,12 +45,13 @@ VAUBAN_WORKFLOW_REF="${VAUBAN_WORKFLOW_REF:-v1}"
 VAUBAN_VENV="${VAUBAN_VENV:-${XDG_CACHE_HOME:-$HOME/.cache}/vauban/venv}"
 
 usage() {
-  sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 TARGET=""
 ECOSYSTEM=""
 GEMINI=""
+LEAK=""
 SEMGREP=""
 REMOVE=0
 for a in "$@"; do
@@ -55,6 +60,8 @@ for a in "$@"; do
     --help|-h)    usage; exit 0 ;;
     --gemini)     GEMINI=true ;;
     --no-gemini)  GEMINI=false ;;
+    --leak-guard)    LEAK=true ;;
+    --no-leak-guard) LEAK=false ;;
     --semgrep)    SEMGREP=on ;;
     --no-semgrep) SEMGREP=off ;;
     --remove)     REMOVE=1 ;;
@@ -144,9 +151,10 @@ if [ "$REMOVE" = 1 ]; then
   fi
   if is_managed "$PRE_PUSH"; then
     rm "$PRE_PUSH"
-    echo "✓ Gemini レビューのローカルフックを外しました"
+    echo "✓ pre-push のローカルフック（持ち出し防止・Gemini）を外しました"
   fi
   git -C "$TARGET" config --unset vauban.gemini 2>/dev/null || true
+  git -C "$TARGET" config --unset vauban.leakguard 2>/dev/null || true
   remove_managed "$PCFG"
   remove_managed "$SEMG"
   remove_managed "$DEPB"
@@ -176,9 +184,13 @@ if [ -n "$GEMINI" ]; then
   git -C "$TARGET" config vauban.gemini "$GEMINI"
 fi
 GEMINI_NOW="$(git -C "$TARGET" config --bool vauban.gemini 2>/dev/null || echo false)"
+if [ -n "$LEAK" ]; then
+  git -C "$TARGET" config vauban.leakguard "$LEAK"
+fi
+LEAK_NOW="$(git -C "$TARGET" config --bool vauban.leakguard 2>/dev/null || echo false)"
 
 echo "Setting up vauban $VAUBAN_VERSION in: $TARGET"
-echo "  Semgrep: $SEMGREP / Dependabot: $ECOSYSTEM / Gemini（この PC）: $GEMINI_NOW"
+echo "  Semgrep: $SEMGREP / Dependabot: $ECOSYSTEM / Gemini（この PC）: $GEMINI_NOW / 持ち出し防止（この PC）: $LEAK_NOW"
 echo ""
 
 # ── 1. 旧版の後片付け ───────────────────────────────────────────────────────
@@ -328,17 +340,25 @@ if is_pre_commit_hook "$PRE_PUSH"; then
   "$PY" -m pre_commit uninstall --hook-type pre-push >/dev/null
 fi
 
-# ── 6. Gemini レビュー（この PC だけのローカルフック）──────────────────────
-# フックは常に入れ、実行時に git config vauban.gemini を見て動くか決める（既定は動かない）。
+# ── 6. pre-push（この PC だけのローカルフック）: 持ち出し防止 → Gemini レビュー ──
+# フックは常に入れ、実行時に git config vauban.leakguard / vauban.gemini を見て動くか決める（既定はどちらも動かない）。
+# 持ち出し防止は見つけたら push を止める。Gemini レビューは表示だけで止めない。
 # スクリプトは各リポにコピーせず vauban 本体のものを直接呼ぶので、vauban を git pull すれば全リポに効く。
 if [ -f "$PRE_PUSH" ] && ! is_managed "$PRE_PUSH"; then
-  echo "⚠️ 既存の pre-push フック（vauban 管理外）があるため、Gemini レビューのフックは入れません: $PRE_PUSH"
+  echo "⚠️ 既存の pre-push フック（vauban 管理外）があるため、pre-push のフック（持ち出し防止・Gemini）は入れません: $PRE_PUSH"
 else
   mkdir -p "$HOOKS_DIR"
   cat > "$PRE_PUSH" << EOF
 #!/bin/sh
-# $MARKER (v$VAUBAN_VERSION) — Gemini レビュー。この PC だけのフックで、リポにはコミットされない。
-# 有効化: git config vauban.gemini true   無効化: git config vauban.gemini false
+# $MARKER (v$VAUBAN_VERSION) — 持ち出し防止と Gemini レビュー。この PC だけのフックで、リポにはコミットされない。
+# 持ち出し防止: git config vauban.leakguard true / false（見つけたら push を止める）
+# Gemini:       git config vauban.gemini true / false（表示だけ。止めない）
+if [ "\$(git config --bool vauban.leakguard 2>/dev/null)" = "true" ]; then
+  GUARD="$VAUBAN_DIR/scripts/leak_guard.sh"
+  # vauban が見つからないときも止める（守っているつもりで素通しにしない）
+  [ -f "\$GUARD" ] || { echo "[vauban] leak guard が見つかりません: \${GUARD}（push を止めました）" >&2; exit 1; }
+  bash "\$GUARD" || exit 1
+fi
 [ "\$(git config --bool vauban.gemini 2>/dev/null)" = "true" ] || exit 0
 SCRIPT="$VAUBAN_DIR/scripts/gemini_review.py"
 PY="$VAUBAN_VENV/bin/python"
@@ -351,7 +371,11 @@ fi
 exit 0
 EOF
   chmod +x "$PRE_PUSH"
-  echo "✓ Gemini レビューのローカルフック（現在: $([ "$GEMINI_NOW" = true ] && echo 有効 || echo 無効)）"
+  echo "✓ pre-push のローカルフック（持ち出し防止: $([ "$LEAK_NOW" = true ] && echo 有効 || echo 無効) / Gemini: $([ "$GEMINI_NOW" = true ] && echo 有効 || echo 無効)）"
+  LEAK_FILE="${VAUBAN_LEAK_PATTERNS:-${XDG_CONFIG_HOME:-$HOME/.config}/vauban/leak-patterns}"
+  if [ "$LEAK_NOW" = true ] && [ ! -f "$LEAK_FILE" ]; then
+    echo "  ⚠️ 止める語のファイルがまだありません: ${LEAK_FILE}（無いあいだは push がすべて止まります）"
+  fi
 fi
 
 if [ "$GEMINI_NOW" = true ]; then
